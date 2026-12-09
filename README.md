@@ -1,0 +1,479 @@
+# DentX — Explainable Deep Learning for Dental X-rays
+
+> Final Year Design Project (FYDP-2) | Computer Science and Engineering | United International University  
+> **Development status:** Research prototype — detection experiments completed for the current dataset; segmentation is the next phase.  
+> **Documentation snapshot:** 9 December 2026
+
+DentX investigates computer-assisted analysis of dental radiographs. The intended system highlights suspicious findings, reports model confidence, and provides visual evidence for a dentist to review. It is designed as a second-opinion research tool, not an autonomous diagnostic system.
+
+The present implementation focuses on **dental caries detection in panoramic (OPG) X-rays** and individual tooth localization. Segmentation, broader disease classification, explanation generation, and the doctor-in-the-loop interface are planned components, not completed capabilities. Periapical (IOPA) support is a future goal.
+
+For the numerical comparisons, evaluation protocols and experiment findings, see **[RESULTS.md](RESULTS.md)**.
+
+## Contents
+
+- [Current status](#current-status)
+- [System architecture](#system-architecture)
+- [Dataset and annotation preparation](#dataset-and-annotation-preparation)
+- [Environment and installation](#environment-and-installation)
+- [Repository layout](#repository-layout)
+- [Reproducing the experiments](#reproducing-the-experiments)
+- [Next phase: segmentation](#next-phase-segmentation)
+- [Remaining roadmap](#remaining-roadmap)
+- [Limitations and responsible use](#limitations-and-responsible-use)
+- [GitHub and data management](#github-and-data-management)
+
+## Current status
+
+| Component | Status | Current outcome |
+|---|---|---|
+| CUDA / Ultralytics setup | Complete | RTX 3060 GPU training verified |
+| Dataset conversion and annotation repair | Complete | 100 OPG images; 650 mask-derived caries boxes |
+| Full-image caries baselines | Partially benchmarked | YOLO26n, YOLOv8n and YOLOv5nu verified; YOLO11n full-image results not available in the supplied logs |
+| CLAHE contrast enhancement | Complete | No consistent improvement |
+| Tiled detection | Complete for YOLOv8n and YOLO11n | Better recall and AP than the verified full-image baselines |
+| Individual tooth detection | Complete | YOLO26n: 99.0% validation mAP50 |
+| Tooth ROI dataset / clean ROI training | Complete | 2,570 original crops; 2,251 retained crops |
+| Two-stage detector integration | Complete | 100% validation lesion coverage by predicted ROIs; 27.58% end-to-end AP50 |
+| Hybrid detection | Complete | YOLO11n + YOLOv8n tiled ensemble: 43.95% AP50 |
+| Confidence threshold study | Complete | Tiled YOLO11n at 0.25: 49.18% F1 |
+| Segmentation dataset converter | Script prepared and conversion logic checked | Local preparation and training not yet confirmed |
+| Segmentation training and evaluation | Next | YOLO26n-seg, then YOLO11n-seg |
+| Classification / explainability / interface | Planned | Not implemented in the current workflow |
+| Independent test evaluation | Pending | Test split reserved for final assessment |
+
+### Provisional model selection
+
+| Role | Model | Reason |
+|---|---|---|
+| Main caries detector | YOLO11n with overlapping tiles | Best F1 (49.18%) among the compared configurations at confidence 0.25; best F1 across the tested threshold grid for this model and the two-model ensemble |
+| Higher-recall experimental detector | YOLO11n + YOLOv8n tiled ensemble | Highest AP50 (43.95%) and AP50–95 (21.37%); more false positives |
+| Tooth localization | YOLO26n | Strong validation tooth-localization performance |
+| Tooth-focused caries detector | YOLO26n on clean ROIs | Retained as an experimental comparison |
+
+Selection is provisional and based on validation data, not independent clinical performance.
+
+## System architecture
+
+### Implemented research workflow
+
+```mermaid
+flowchart TD
+    A["Original panoramic X-ray"] --> B["Full-image YOLO baselines"]
+    A --> C["Overlapping tiles"]
+    C --> D["YOLO11n / YOLOv8n caries detection"]
+    A --> E["YOLO26n tooth detector"]
+    E --> F["Padded tooth ROI extraction"]
+    F --> G["YOLO26n ROI caries detector"]
+    G --> H["Map boxes to original X-ray"]
+    H --> I["Remove duplicate boxes using NMS"]
+    D --> J["Optional ensemble fusion"]
+    I --> J
+    B --> K["Full-image evaluation"]
+    D --> K
+    I --> K
+    J --> K
+```
+
+These are experimental branches evaluated separately and in combinations; they are not all required to run sequentially. The main selected detector is the tiled YOLO11n branch. The tooth detector is a separate localization component.
+
+### Intended final system (planned)
+
+```mermaid
+flowchart TD
+    A["Dental radiograph"] --> B["Caries detection / tooth localization"]
+    B --> C["Lesion segmentation"]
+    B --> D["Disease classification"]
+    C --> E["Visual evidence and confidence assessment"]
+    D --> E
+    E --> F["Flag uncertain or conflicting findings"]
+    F --> G["Dentist review and verification"]
+```
+
+The segmentation and classification integration design is not finalized. A model confidence score is not a calibrated probability of disease, and segmentation masks show localization rather than providing a complete explanation of a model's reasoning.
+
+## Dataset and annotation preparation
+
+### Source dataset
+
+The current experiments use the first selected dataset archive, supplied as `1. Dental Disease Panoramic Dataset YOLO and COCO segmentation formats, best first choice..zip`. This is a local archive name, not a verified bibliographic title.
+
+It contains 100 files in each of the following six directories:
+
+```text
+annotations/
+    bboxes_caries/       # Original pixel-coordinate caries annotations
+    bboxes_teeth/        # Original pixel-coordinate tooth annotations
+images/                  # Full panoramic radiographs (PNG)
+images_cut/              # Provided alternate cropped images
+labels/                  # Original binary lesion masks (PNG)
+labels_cut/              # Provided alternate cropped masks
+```
+
+There is no verified source citation or redistribution license in this archive. Obtain the original dataset citation, provenance and license from the provider before publishing data. The cropped source images were not mixed with full images in the current training workflow.
+
+### Image-level split
+
+All experiments preserve the same split. The images were sorted by filename before shuffling with Python's random seed `42`.
+
+| Split | Original X-rays | Corrected caries regions | Tooth annotations |
+|---|---:|---:|---:|
+| Train | 70 | 449 | 2,113 |
+| Validation | 15 | 102 | 457 |
+| Test (reserved) | 15 | 99 | 454 |
+| Total | 100 | 650 | 3,024 |
+
+The test counts describe the prepared dataset only; no independent test performance is reported. Derived crops and contrast-enhanced images inherit the original image's split. Patient identifiers and near-duplicate checks have not yet been verified; image-level separation alone does not establish patient-level independence.
+
+### Why the annotation conversion was corrected
+
+Initially, `prepare_dataset.py` converted the 648 supplied caries TXT boxes into YOLO format. Visual inspection with `verify_dataset.py` showed misplaced green boxes, despite numerically valid coordinates. `debug_annotations.py` compared original boxes with lesion-mask overlays and showed that the mask-derived regions aligned better with the radiographs.
+
+`fix_dataset.py` therefore regenerates boxes from connected foreground regions of the binary masks, creating `yolo_dataset_fixed`. The corrected count is 650 rather than 648; the source boxes and connected components do not necessarily have a one-to-one correspondence. The exact original caries coordinate mismatch has not been established.
+
+YOLO detection labels use:
+
+```text
+class_id x_center y_center width height
+```
+
+The four coordinate values are normalized to the image dimensions. For an absolute pixel box `(xmin, ymin, xmax, ymax)` in an image of width `W` and height `H`:
+
+```text
+x_center = (xmin + xmax) / (2 * W)
+y_center = (ymin + ymax) / (2 * H)
+width    = (xmax - xmin) / W
+height   = (ymax - ymin) / H
+```
+
+Both the caries and tooth datasets are single-class datasets, but their class `0` has a different meaning (`caries` and `tooth`, respectively). Their labels and checkpoints must not be interchanged.
+
+## Environment and installation
+
+The original experiments used the following recorded configuration:
+
+| Component | Version / specification |
+|---|---|
+| OS | Windows 10 |
+| Editor | VS Code with PowerShell |
+| Python | 3.11.9 |
+| GPU | NVIDIA GeForce RTX 3060, 12 GB |
+| PyTorch | 2.8.0+cu128 |
+| torchvision | 0.23.0+cu128 |
+| Ultralytics | 8.4.223 |
+| OpenCV | 5.1.0.95 |
+| PyYAML | 6.0.4 |
+
+### Create and activate the environment
+
+Open the repository folder in VS Code, then run in PowerShell:
+
+```powershell
+py -3.11 -m venv .venv
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install torch==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cu128
+python -m pip install ultralytics==8.4.223 opencv-python==5.1.0.95 PyYAML==6.0.4
+```
+
+This is the recorded environment, not a fully frozen dependency lockfile. A compatible NVIDIA driver is required for CUDA. Do not upgrade Ultralytics midway through the comparison: tiling behavior and metric implementations may change across releases.
+
+Check the installation:
+
+```powershell
+python -c "import torch, ultralytics, cv2; print(torch.__version__, ultralytics.__version__, cv2.__version__); print(torch.cuda.is_available()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"
+yolo predict model=yolo26n.pt source="https://ultralytics.com/images/bus.jpg" device=0
+```
+
+The second command was the initial GPU smoke test (not a dental experiment). Pretrained weights may download when first requested. If the exact package build is unavailable, record any substitutions and rerun the affected experiments instead of treating results as identical.
+
+## Repository layout
+
+The following is the existing local workflow plus documentation. Dataset directories, checkpoints and experiment outputs are generated locally and should not be committed by default.
+
+```text
+DentX/
+├── README.md
+├── RESULTS.md
+├── .gitignore
+├── prepare_dataset.py
+├── verify_dataset.py
+├── debug_annotations.py
+├── fix_dataset.py
+├── prepare_clahe.py
+├── inspect_teeth.py
+├── prepare_teeth.py
+├── prepare_roi.py
+├── prepare_roi_clean.py
+├── evaluate_dentx.py
+├── evaluate_hybrid.py
+├── prepare_segmentation.py
+├── annotations/                # Local original annotations
+├── images/                     # Local original radiographs
+├── labels/                     # Local original masks
+├── images_cut/                 # Local source crops (unused here)
+├── labels_cut/                 # Local source cropped masks
+├── yolo_dataset/               # Initial conversion; not suitable for training
+├── yolo_dataset_fixed/         # Corrected caries detection data
+├── yolo_dataset_clahe/         # CLAHE ablation data
+├── yolo_dataset_teeth/         # Tooth localization data
+├── yolo_dataset_roi/           # Original tooth ROI data
+├── yolo_dataset_roi_clean/     # Filtered tooth ROI data
+├── yolo_dataset_seg/           # Segmentation data (generated next)
+├── runs/                       # Training/evaluation outputs
+└── *_preview/                  # Local visual quality checks
+```
+
+### Script reference
+
+| Script | Purpose |
+|---|---|
+| `prepare_dataset.py` | Initial TXT-to-YOLO conversion; creates the reference split |
+| `verify_dataset.py` | Draw normalized detection labels for visual inspection |
+| `debug_annotations.py` | Compare original caries boxes with mask overlays |
+| `fix_dataset.py` | Generate corrected boxes from lesion masks |
+| `prepare_clahe.py` | Enhance grayscale contrast while preserving labels and split |
+| `inspect_teeth.py` | Inspect tooth annotation format and scale |
+| `prepare_teeth.py` | Generate tooth detection data with verified scale 1.0 |
+| `prepare_roi.py` | Extract padded tooth crops and transform caries labels |
+| `prepare_roi_clean.py` | Reject crops containing very small clipped lesion fragments |
+| `evaluate_dentx.py` | Run two-stage inference and common full-image evaluation |
+| `evaluate_hybrid.py` | Fuse existing predictions and evaluate three ensembles |
+| `prepare_segmentation.py` | Convert original lesion masks to YOLO segmentation polygons |
+
+These scripts should be committed alongside the documentation from the existing local project. No claim is made that every historical script is included in this documentation package.
+
+## Reproducing the experiments
+
+Run commands from the project root with the environment activated. The original working directory was `F:\FYDP 2\1`; the commands below use absolute paths derived from the current root where necessary. Generated `data.yaml` files contain local absolute dataset paths: regenerate them or update those paths after moving the project. Many preparation scripts intentionally refuse to overwrite existing output folders. Do not rerun completed stages blindly; preserve previous runs.
+
+### 1. Build and verify the corrected detection dataset
+
+Extract the source archive into the project root, so the original `images`, `labels` and `annotations` directories are directly accessible.
+
+```powershell
+python prepare_dataset.py
+python verify_dataset.py
+python debug_annotations.py
+python fix_dataset.py
+```
+
+Inspect the generated `fixed_preview` images. The corrected `data.yaml` must point to `yolo_dataset_fixed`, not the initial misaligned dataset.
+
+### 2. Train the full-image detection baselines
+
+The initial five-epoch YOLO26n run at 640 resolution was only a smoke test. For the main comparison, use the following common settings.
+
+| Setting | Value |
+|---|---|
+| Maximum epochs / early stopping | 100 / 30 |
+| Image size / batch | 1280 / 4 |
+| Optimizer / initial learning rate | AdamW / 0.001 |
+| Device / workers / seed | 0 / 0 / 42 |
+| Deterministic / pretrained | True / True |
+| Mosaic / scale / translate | 0 / 0.1 / 0.05 |
+| HSV hue / saturation / value | 0 / 0 / 0.1 |
+
+```powershell
+$detectProject = Join-Path (Get-Location).Path "runs/detection"
+$common = @("epochs=100", "imgsz=1280", "batch=4", "device=0", "workers=0", "seed=42", "deterministic=True", "optimizer=AdamW", "lr0=0.001", "patience=30", "mosaic=0", "scale=0.1", "translate=0.05", "hsv_h=0", "hsv_s=0", "hsv_v=0.1", "project=$detectProject")
+yolo detect train model=yolo26n.pt data="yolo_dataset_fixed/data.yaml" @common name=yolo26n_1280_e100
+yolo detect train model=yolov8n.pt data="yolo_dataset_fixed/data.yaml" @common name=yolov8n_1280_e100
+yolo detect train model=yolov5nu.pt data="yolo_dataset_fixed/data.yaml" @common name=yolov5nu_1280_e100
+```
+
+YOLOv5nu is the Ultralytics YOLOv5u variant, not original YOLOv5. A full-image YOLO11n benchmark and controlled 640/960/1280 resolution study were planned; verified results are still missing from the supplied records.
+
+### 3. Contrast enhancement (CLAHE)
+
+Contrast Limited Adaptive Histogram Equalization improves local contrast while limiting amplification. The experiment uses `clipLimit=2.0` and `tileGridSize=(8,8)`. Image dimensions and normalized labels remain unchanged.
+
+```powershell
+python prepare_clahe.py
+yolo detect train model=yolo26n.pt data="yolo_dataset_clahe/data.yaml" @common name=yolo26n_clahe_1280_e100
+yolo detect train model=yolov8n.pt data="yolo_dataset_clahe/data.yaml" @common name=yolov8n_clahe_1280_e100
+```
+
+CLAHE was not selected for the main detector because it reduced mAP50 and recall for both tested architectures.
+
+### 4. Overlapping image tiling
+
+Panoramic radiographs are large relative to the lesions. Resizing an entire X-ray may erase small-object details. Tiling processes overlapping windows to preserve more local information, then maps detections back to the full image.
+
+The recorded configuration uses tile size 1024 and overlap 25%, with model input size 1280. Native tiling was available in the recorded Ultralytics build.
+
+```powershell
+yolo detect train model=yolov8n.pt data="yolo_dataset_fixed/data.yaml" @common tile=1024 tile_overlap=0.25 name=yolov8n_tiled_1280_e100
+yolo detect train model=yolo11n.pt data="yolo_dataset_fixed/data.yaml" @common tile=1024 tile_overlap=0.25 name=yolo11n_tiled_1280_e100
+```
+
+YOLOv8n and YOLO11n stopped after 67 and 71 epochs, respectively. Tiling increases the number of samples/optimization steps and inference workload. It is not an equal-compute comparison. YOLO26n tiling results were not supplied for verification.
+
+### 5. Individual tooth localization
+
+The original tooth annotations were inspected separately. Unlike the caries TXT boxes, tooth boxes appeared correctly aligned at the original scale (`SCALE = 1.0` in `prepare_teeth.py`).
+
+```powershell
+python inspect_teeth.py
+# Inspect teeth_preview; confirm scale 1.0 in prepare_teeth.py.
+python prepare_teeth.py
+yolo detect train model=yolo26n.pt data="yolo_dataset_teeth/data.yaml" @common name=yolo26n_teeth_1280_e100
+```
+
+The actual successful checkpoint was saved to `runs/detection/yolo26n_teeth_1280_e100-2/weights/best.pt` because the original attempt failed before dataset creation. If reproducing from scratch, update the path in `evaluate_dentx.py` to match your successful run.
+
+```powershell
+yolo detect val model="runs/detection/yolo26n_teeth_1280_e100-2/weights/best.pt" data="yolo_dataset_teeth/data.yaml" imgsz=1280 batch=4 device=0 workers=0 split=val
+```
+
+### 6. Tooth ROI extraction and cleaning
+
+`prepare_roi.py` uses **ground-truth tooth boxes** for training and crop-level validation. Each tooth box is padded by 25% of its width and height on each side, clipped to the full image, and cropped. Intersecting caries annotations are clipped and translated into crop-local coordinates. Empty label files represent crops without annotated lesions, not guaranteed healthy teeth.
+
+```powershell
+python prepare_roi.py
+python prepare_roi_clean.py
+```
+
+The original ROI data contains 2,570 crops. Some labels were tiny fragments along crop edges. The cleaner rejects an entire crop whenever any intersecting lesion has less than 50% of its bounding-box area visible. This avoids leaving a known fragment unlabeled, but loses some useful training examples and lowers full-lesion coverage.
+
+The clean dataset contains 1,869 training and 382 validation crops. Both versions preserve original image membership and omit the test split. `crop_metadata.csv` records source image and crop coordinates.
+
+### 7. Train the ROI caries detector
+
+```powershell
+yolo detect train model=yolo26n.pt data="yolo_dataset_roi_clean/data.yaml" epochs=100 imgsz=640 batch=8 device=0 workers=0 seed=42 deterministic=True optimizer=AdamW lr0=0.001 patience=30 mosaic=0 scale=0.1 translate=0.05 hsv_h=0 hsv_s=0 hsv_v=0.1 "project=$detectProject" name=yolo26n_roi_clean_640_e100
+```
+
+The 640 input size and batch size 8 are deliberate changes for individual tooth crops. The resulting checkpoint is `runs/detection/yolo26n_roi_clean_640_e100/weights/best.pt`.
+
+### 8. Integrate and evaluate the two-stage model
+
+```powershell
+python evaluate_dentx.py
+```
+
+The evaluation script:
+
+1. Loads the tooth and ROI caries checkpoints.
+2. Predicts tooth boxes from each full validation image at tooth confidence 0.25.
+3. Extracts 25%-padded predicted regions, without using ground truth for inference.
+4. Runs the ROI caries model at 640 input resolution with minimum confidence 0.001.
+5. Adds each crop's original `(x, y)` offset to its predicted box coordinates.
+6. Applies class-agnostic NMS (single caries class) at IoU 0.50 to suppress duplicates.
+7. Evaluates full-image predictions against the 102 original validation lesions; also evaluates available full and tiled baseline checkpoints with the same custom AP implementation.
+
+Outputs: `runs/dentx_two_stage_validation/{metrics.csv,per_image.csv,predictions.csv,previews/}`. Green boxes show dataset annotations, red boxes show predictions.
+
+### 9. Evaluate hybrid/ensemble predictions
+
+```powershell
+python evaluate_hybrid.py
+```
+
+This script reuses the saved full-image predictions and imports evaluation functions from `evaluate_dentx.py`. It pools boxes from selected detectors and applies NMS at IoU 0.50, retaining original confidence scores. It does not retrain models or run GPU inference.
+
+The tested combinations are YOLO11n tiled + ROI, YOLO11n tiled + YOLOv8n tiled, and all three combined. Outputs are under `runs/dentx_hybrid_validation/`.
+
+### 10. Run the provisional main detector
+
+The selected detector can generate predictions on the validation images (or appropriately authorized new OPG images) independently of the ROI branch.
+
+```powershell
+$predictionProject = Join-Path (Get-Location).Path "runs/predictions"
+yolo detect predict model="runs/detection/yolo11n_tiled_1280_e100/weights/best.pt" source="yolo_dataset_fixed/images/val" imgsz=1280 tile=1024 tile_overlap=0.25 conf=0.25 device=0 save=True "project=$predictionProject" name=dentx_main_validation
+```
+
+This is a research inference example, not a clinical workflow. The displayed confidence score is not a diagnosis.
+
+## Next phase: segmentation
+
+**Current stopping point:** the detection, two-stage and hybrid experiments have been evaluated. `prepare_segmentation.py` is available, but local execution and segmentation training have not yet been confirmed.
+
+Object detection predicts rectangular boxes. Instance segmentation predicts the outline/mask of individual regions. The existing binary masks make it possible to start segmentation experiments without creating new manual annotations.
+
+### Prepare segmentation labels
+
+```powershell
+python prepare_segmentation.py
+explorer ".\yolo_dataset_seg\previews"
+```
+
+The converter uses the original masks, external contours and normalized polygon vertices:
+
+```text
+class_id x1 y1 x2 y2 x3 y3 ...
+```
+
+It keeps the 70 training and 15 validation images in their original splits and does not process test images. The original binary masks are copied separately for future pixel-level evaluation.
+
+A conversion check on the source archive yielded 449 training polygons and 102 validation polygons. Nine degenerate contours require rectangular fallbacks; two internal holes are not encoded by the chosen simple polygon representation. `conversion_report.csv` records these approximations.
+
+### Train YOLO26n-seg (planned)
+
+After inspecting the generated overlays, run:
+
+```powershell
+$segProject = Join-Path (Get-Location).Path "runs/segmentation"
+yolo segment train model=yolo26n-seg.pt data="yolo_dataset_seg/data.yaml" epochs=100 imgsz=1280 batch=4 device=0 workers=0 seed=42 deterministic=True optimizer=AdamW lr0=0.001 patience=30 mosaic=0 scale=0.1 translate=0.05 hsv_h=0 hsv_s=0 hsv_v=0.1 mask_ratio=2 overlap_mask=False "project=$segProject" name=yolo26n_seg_1280_e100
+```
+
+The mask downsampling ratio is set to 2 to retain more small-region detail in training targets. If GPU memory is insufficient, reduce batch size to 2 and record the change. Compare YOLO11n-seg under the same settings afterward.
+
+Planned evaluation: box and mask mAP50/mAP50–95, Dice and pixel IoU against original binary masks at the original image resolution. Define the aggregation method and empty-mask treatment before comparing results.
+
+## Remaining roadmap
+
+- [x] Environment setup and GPU smoke test
+- [x] Detection data preparation and annotation correction
+- [x] Verified full-image baselines, CLAHE and tiled comparisons
+- [x] Individual tooth localization
+- [x] ROI extraction, cleaning and second-stage training
+- [x] Full-image two-stage integration and validation
+- [x] Hybrid fusion and confidence threshold analysis
+- [ ] Confirm local segmentation dataset preparation
+- [ ] Train and compare YOLO26n-seg and YOLO11n-seg
+- [ ] Evaluate segmentation against original masks
+- [ ] Expand data and verify patient-level splits and annotations
+- [ ] Prepare appropriate disease/severity labels for classification
+- [ ] Train EfficientNet and compare ResNet50 (DenseNet121 + CBAM is an earlier project candidate)
+- [ ] Investigate explanation methods and confidence calibration
+- [ ] Implement uncertainty/disagreement flags and dentist review
+- [ ] Freeze the selected configuration; run independent test evaluation
+- [ ] Integrate the final DentX research application
+
+The current dataset has a single caries class; it does not establish a multiclass or severity classification dataset. Additional appropriately annotated data are required before those capabilities can be claimed.
+
+## Limitations and responsible use
+
+- Only 100 panoramic X-rays are available in the current experiment; 70 are used for training.
+- Validation covers 15 images and 102 lesion regions. Repeated selection on this small split risks overfitting model-development decisions.
+- Patient-level independence, near-duplicate removal, external validity, original annotation quality and source dataset licensing remain to be verified.
+- The main detector misses 57 of 102 annotated validation lesions at the selected operating point; the higher-recall ensemble also produces substantially more false positives.
+- Caries bounding boxes are mask-derived and may differ from the original supplied lesion annotations.
+- ROI crops overlap and are not independent examples. Crop-level metrics cannot be compared directly with full-image lesion metrics.
+- Model scores are uncalibrated; neither confidence nor mAP constitutes clinical diagnostic accuracy.
+- The use of tiling, CLAHE, ROIs or ensemble NMS is not in itself a claim of research novelty. Establish the contribution with literature review, controlled ablations and independent validation.
+
+**Research use only.** DentX is not clinically validated and must not replace professional dental examination or diagnosis.
+
+## GitHub and data management
+
+Commit the source scripts, documentation, and approved aggregate results. The accompanying `.gitignore` excludes original radiographs, annotations, derived datasets, previews, environments, archives, model weights and local training outputs. It is a preventive aid, not a guarantee that no sensitive data are tracked.
+
+Before publishing:
+
+1. Verify dataset provenance, licensing, consent and permitted redistribution. Do not publish radiographs or annotations by default.
+2. Review the applicable Ultralytics and pretrained-weight licensing terms before choosing a repository license or distributing checkpoints. No new license is asserted by this README.
+3. Remove personal identifiers, credentials, local absolute paths in committed configs, and image-level clinical information from public outputs.
+4. Check `git status` and `git diff --cached --name-only`; `.gitignore` does not untrack files already committed. If sensitive data were previously committed, resolve repository history and access before public release.
+5. Preserve source code, experiment settings, permitted aggregate metrics and checkpoint identifiers for reproducibility. A full `pip freeze` and the actual experiment `args.yaml` files should be archived privately after reviewing their contents.
+
+### Framework documentation
+
+- [Ultralytics documentation](https://docs.ultralytics.com/)
+- [PyTorch](https://pytorch.org/)
+- [OpenCV](https://docs.opencv.org/)
+
+Original dataset bibliographic citation, licensing details, research-paper references and final authorship/affiliation information should be verified by the project team before publication.

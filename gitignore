@@ -1,0 +1,58 @@
+# Python environment / caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+.vscode/
+.env
+.env.*
+!.env.example
+
+# Original dental data (do not publish without permission)
+/annotations/
+/images/
+/images_cut/
+/labels/
+/labels_cut/
+/yolo_dataset*/
+# Local previews and generated training outputs
+/*_preview/
+/*_previews/
+/runs/
+/datasets/
+/wandb/
+
+# Model checkpoints and exported artifacts
+*.pt
+*.pth
+*.onnx
+*.engine
+*.torchscript
+*.safetensors
+*.cache
+
+# Local archives, downloads, console logs, and image-level predictions
+*.zip
+*.7z
+*.rar
+*.exe
+*.log
+/Pasted text*.txt
+/predictions*.csv
+/per_image*.csv
+/crop_metadata.csv
+/conversion_report.csv
+/bus.jpg
+# Prevent accidental root-level image uploads; approved figures should be
+# placed in a dedicated reviewed folder, not in the project root.
+/*.png
+/*.jpg
+/*.jpeg
+/*.dcm
+/*.dicom
+
+# OS files
+.DS_Store
+Thumbs.db

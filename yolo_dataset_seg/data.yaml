@@ -1,0 +1,6 @@
+path: F:/FYDP 2/1/yolo_dataset_seg
+train: images/train
+val: images/val
+nc: 1
+names:
+  0: caries
