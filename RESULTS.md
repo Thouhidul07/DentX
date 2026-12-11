@@ -1,8 +1,8 @@
 # DentX — Comparative Experimental Results
 
-**Snapshot:** 9 December 2026 · FYDP-2 research prototype  
-**Scope:** Panoramic X-ray caries detection, tooth localization and experimental ensemble fusion.  
-**Status:** Validation results only. Segmentation training and independent test evaluation are pending.
+**Snapshot:** 11 December 2026 · FYDP-2 research prototype  
+**Scope:** Panoramic X-ray caries detection, tooth localization, experimental ensemble fusion and instance segmentation.  
+**Status:** Validation results only. Five segmentation configurations evaluated; classification and independent test evaluation pending.
 
 See [README.md](README.md) for the development workflow, setup, training commands and current roadmap.
 
@@ -12,7 +12,8 @@ See [README.md](README.md) for the development workflow, setup, training command
 - **Highest AP / recall among the compared methods:** tiled YOLO11n + YOLOv8n ensemble, with AP50 43.95%, AP50–95 21.37% and recall 49.02% at confidence 0.25. The extra detections introduce substantially more false positives.
 - **Tooth localization:** YOLO26n achieves 99.0% validation mAP50 and 87.8% mAP50–95 against 457 tooth annotations.
 - **Two-stage caries detection:** predicted tooth ROIs fully cover all 102 validation lesions, but the second-stage detector only matches 32 at the chosen operating point. This branch is retained for research comparison.
-- **Current decision:** keep tiled YOLO11n as the provisional main caries detector, preserve the ensemble for higher-recall experiments and move to segmentation. This is a validation-based selection, not a final test result.
+- **Segmentation:** tiled YOLO26n-seg leads mask AP50 (40.83%) and mean IoU (55.05%); full-image YOLO11n-seg leads mean Dice (68.04%), and full-image YOLO26n-seg leads micro Dice (71.72%).
+- **Current decision:** retain tiled YOLO11n for detection and tiled YOLO26n-seg for segmentation, with alternatives preserved. Move to classification dataset selection. These are validation-based choices, not final test results.
 
 ## 2. Dataset and evaluation scope
 
@@ -40,7 +41,7 @@ The original image-level split is preserved across derived datasets. The test se
 | AP50–95 | Mean AP across IoU 0.50, 0.55, ..., 0.95 |
 | mAP | Mean AP across classes (only one class in each current detection task) |
 
-There are **two evaluation protocols** in this report:
+For detection, there are **two evaluation protocols** in this report:
 
 1. **Native Ultralytics validation:** scores reported in the best-checkpoint validation logs. Precision and recall follow the framework's own operating-point selection.
 2. **Common full-image evaluator:** the custom `evaluate_dentx.py` / `evaluate_hybrid.py` procedure. Precision, recall, F1 and TP/FP/FN use fixed confidence 0.25 and matching IoU 0.50. AP uses stored predictions at confidence ≥ 0.001, confidence-ranked one-to-one matching per image and a 101-point interpolated precision envelope. AP50–95 averages ten IoU thresholds. This is a custom evaluator, not a claim of exact equivalence to official COCO evaluation.
@@ -174,28 +175,122 @@ The following values were recomputed from the uploaded hybrid prediction CSV and
 
 The best F1 on this tested grid for YOLO11n tiled is 49.18% at 0.25. The best ensemble F1 is 47.89% at 0.75 (85.00% precision, 33.33% recall). Higher thresholds can improve precision while reducing recall. These thresholds are selected on a small validation set and must not be interpreted as clinical decision thresholds.
 
-## 7. Provisional selection and remaining work
+## 7. Segmentation experiments
+
+### 7.1 Dataset conversion and training
+
+The locally executed `prepare_segmentation.py` produced 70 training images with 449 polygons and 15 validation images with 102 polygons. Eight training regions and one validation region required rectangular fallbacks; two training mask holes could not be encoded in simple polygons. Original masks remain available for evaluation. No test images were processed.
+
+Five segmentation configurations were trained and evaluated. The requested common settings were 1280 model input, 100 maximum epochs, batch 4, AdamW with initial learning rate 0.001, seed 42, deterministic mode, patience 30, mosaic 0, scale 0.1, translate 0.05, HSV settings (0, 0, 0.1), mask ratio 2 and separate masks (`overlap_mask=False`). Tiled models use 1024-pixel windows and 25% overlap. Full run arguments should be archived from each `args.yaml` before publication; training settings for every checkpoint were not independently checked.
+
+| ID | Model / method | Recorded epochs | Best epoch | Training duration | Checkpoint directory under `runs/segmentation/` |
+|---|---|---:|---:|---:|---|
+| S01 | YOLO26n-seg full | 99 | 69 | 18.24 min | `yolo26n_seg_1280_e100` |
+| S02 | YOLO11n-seg full | — | — | — | `yolo11n_seg_1280_e100` |
+| S03 | YOLOv8n-seg full | — | — | — | `yolov8n_seg_1280_e100` |
+| S04 | YOLO26n-seg tiled | 45 | 15 | 59.10 min | `yolo26n_seg_tiled_1280_e100` |
+| S05 | YOLO11n-seg tiled | 48 (last supplied CSV epoch) | — | 56.19 min (last recorded elapsed time) | `yolo11n_seg_tiled_1280_e100` |
+
+Each run directory contains `weights/best.pt`. Missing training metadata is not inferred from checkpoint existence. The YOLO26n tiled experiment reports 560 train tiles and 120 validation tiles; the final native validation reports 15 original images and 102 lesion instances. The number of optimizer steps and workload differ between full-image and tiled experiments.
+
+### 7.2 Evaluation protocols
+
+1. **Native instance evaluation:** Ultralytics box and mask precision, recall and mAP on the converted polygon annotations, using the framework's own validation operating point. Mask AP50 measures instance matching at mask IoU 0.50, while mask AP50–95 averages across ten overlap thresholds. Native validation is not necessarily at confidence 0.25.
+2. **Original-resolution binary evaluation:** `evaluate_segmentation.py` predicts at confidence 0.25 with `retina_masks=True`, merges the predicted caries masks by logical union and compares against original binary masks at the original X-ray resolution. Tiling is explicitly enabled for tiled configurations. The evaluator checks merged result count and mask dimensions.
+
+Pixel counts are defined as TP (overlap), FP (predicted foreground outside annotation), FN (annotated foreground not predicted). Background true negatives are not used for these scores.
+
+- Dice = 2TP / (2TP + FP + FN).
+- IoU = TP / (TP + FP + FN).
+- Pixel precision = TP / (TP + FP); pixel recall = TP / (TP + FN).
+- **Mean/macro**: calculate each metric per original image, then average equally across the 15 images.
+- **Micro**: pool TP, FP and FN pixels over all 15 images, then calculate the metric.
+- Empty-union Dice and IoU are set to 1; undefined pixel precision and recall are set to 0, matching the supplied evaluator.
+
+A strong pooled Dice score can be driven by larger lesions; it does not establish that most individual lesions were found. Macro Dice and macro IoU need not rank configurations identically because the nonlinear transformation is applied before averaging.
+
+### 7.3 Full-image segmentation: complete available native results
+
+The following values are from the common three-model evaluation log dated 10 December 2026, not the final training epoch.
+
+| Metric | YOLO26n-seg | YOLO11n-seg | YOLOv8n-seg |
+|---|---:|---:|---:|
+| Box precision | 66.46% | 64.59% | 66.22% |
+| Box recall | 29.14% | 30.41% | 31.37% |
+| Box mAP50 | 31.19% | 33.48% | 34.09% |
+| Box mAP50–95 | 14.75% | 13.74% | 13.46% |
+| Mask precision | 68.69% | 64.59% | 65.73% |
+| Mask recall | 30.12% | 30.41% | 26.32% |
+| Mask mAP50 | 30.54% | 32.47% | 29.63% |
+| Mask mAP50–95 | 12.75% | 14.16% | 11.33% |
+| Mean pixel precision | 73.57% | 76.71% | 68.38% |
+| Mean pixel recall | 65.42% | 66.86% | 65.89% |
+| Micro pixel precision | 77.47% | 77.36% | 69.46% |
+| Micro pixel recall | 66.76% | 63.45% | 64.98% |
+| TP pixels | 55,678 | 52,917 | 54,192 |
+| FP pixels | 16,189 | 15,483 | 23,830 |
+| FN pixels | 27,724 | 30,485 | 29,210 |
+| Preprocess (ms/image) | 1.0 | 1.9 | 2.1 |
+| Inference (ms/image) | 19.6 | 16.8 | 21.8 |
+| Postprocess (ms/image) | 2.9 | 2.5 | 4.8 |
+
+### 7.4 Final five-model common comparison
+
+The latest PowerShell export on 11 December 2026 reports all five models in `metrics.csv`. It provides exact mean Dice, mean IoU and mask AP50; micro Dice is visible in the preceding output (full-image YOLO11n micro Dice is retained from the 10 December common evaluation). The aggregate results are:
+
+| Configuration | Mask AP50 | Mean Dice | Mean IoU | Micro Dice |
+|---|---:|---:|---:|---:|
+| YOLO26n-seg | 30.54% | 67.34% | 54.06% | **71.72%** |
+| YOLO11n-seg | 32.47% | **68.04%** | 54.46% | 69.72% |
+| YOLOv8n-seg | 29.63% | 65.37% | 50.93% | 67.14% |
+| YOLO26n-seg tiled | **40.83%** | 66.97% | **55.05%** | 67.74% |
+| YOLO11n-seg tiled | 39.01% | 61.36% | 47.65% | 62.42% |
+
+Machine-readable aggregate values are available in [segmentation_summary.csv](segmentation_summary.csv). The actual latest complete CSV was not supplied, so the tiled mask AP50–95, tiled precision/recall, complete native timings and other unshown fields remain unverified. No missing value is filled with a training-epoch result.
+
+### 7.5 Tiled YOLO26n: separate training-validation snapshot
+
+The final best-checkpoint validation from the tiled YOLO26n training log reports:
+
+| Metric | Value |
+|---|---:|
+| Box precision / recall | 81.0% / 32.4% |
+| Box mAP50 / mAP50–95 | 39.8% / 18.4% |
+| Mask precision / recall | 68.2% / 35.3% |
+| Mask mAP50 / mAP50–95 | 42.2% / 18.0% |
+| Preprocess / inference / postprocess | 4.4 / 68.2 / 126.8 ms/image |
+| Checkpoint size | 6.8 MB |
+
+This is a **separate training-validation snapshot**, not the latest common evaluator row (40.83% mask AP50). The metrics must not be mixed as if they were obtained from the same evaluation pass. The YOLO11n tiled checkpoint exists and has a common evaluation row; the supplied last five training CSV rows are not the final best-checkpoint validation.
+
+### 7.6 Effect of overlapping tiling
+
+Changes below are in percentage points (tiled minus full-image, computed from the common comparison; full-image YOLO11n micro Dice is available to four decimal places only).
+
+| Architecture | Mask AP50 | Mean Dice | Mean IoU | Micro Dice |
+|---|---:|---:|---:|---:|
+| YOLO26n | +10.28 | −0.37 | +1.00 | −3.97 |
+| YOLO11n | +6.55 | −6.67 | −6.82 | −7.30 |
+
+Tiling helps instance mask AP50 in both families, but does not improve all pixel-level metrics. Tiled YOLO26n offers the strongest observed mask AP50 and mean IoU; tiled YOLO11n loses substantial mean Dice and IoU. Full-image alternatives are retained. These changes are descriptive validation findings, not statistically established improvements. Tiling increases sample count, optimization steps and inference workload.
+
+## 8. Provisional selection and remaining work
 
 | Role | Decision |
 |---|---|
-| Primary caries detector | YOLO11n tiled, confidence 0.25 for the current research operating point |
+| Primary caries detector | YOLO11n tiled, confidence 0.25 for current research operating point |
 | Alternative AP-focused detector | YOLO11n + YOLOv8n tiled ensemble |
 | Tooth localization | YOLO26n tooth detector |
 | ROI research branch | Preserve current YOLO26n ROI model and document its negative result |
-| Next training | YOLO26n-seg, followed by YOLO11n-seg |
+| Primary caries segmenter | YOLO26n-seg tiled, selected for mask AP50 and mean IoU |
+| Alternative segmenters | YOLO11n-seg full (mean Dice); YOLO26n-seg full (micro Dice) |
+| Next phase | Inspect classification data; EfficientNet-B0 vs ResNet50 planned |
 
-### Segmentation status (no model metrics yet)
+The initial detection and segmentation comparisons are complete. Joint inference across detection, segmentation, tooth localization and classification is not yet validated. Additional future work: archive the complete latest segmentation metrics and run arguments, obtain larger and appropriately annotated data, check patient-level separation, perform multi-seed experiments and lesion-size analysis, validate classification labels, calibrate confidence, implement explainability and dentist review, then evaluate the frozen configuration on the reserved test split.
 
-The converter has been prepared and checked against the training and validation masks from the source archive. It produces 449 training and 102 validation polygons, with nine degenerate-contour rectangular fallbacks and two unencoded internal holes. Local conversion and segmentation training have not been confirmed. Do not list segmentation performance as complete until training and evaluation are available.
+Classification training is not confirmed in this FYDP-2 workflow. The current dataset is caries-only and does not establish broader disease categories or severity grades.
 
-| Model | Box mAP50 | Mask mAP50 | Mask mAP50–95 | Dice | Pixel IoU |
-|---|---|---|---|---|---|
-| YOLO26n-seg | Pending | Pending | Pending | Pending | Pending |
-| YOLO11n-seg | Pending | Pending | Pending | Pending | Pending |
-
-Additional future work: obtain larger and appropriately annotated data, check patient-level separation, perform multi-seed experiments and lesion-size analysis, validate classification labels, calibrate confidence, implement explainability and dentist review, then evaluate the frozen configuration on the reserved test split.
-
-## 8. Evidence and reproducibility
+## 9. Evidence and reproducibility
 
 The numbers in this report were assembled from the project's supplied artifacts:
 
@@ -204,7 +299,11 @@ The numbers in this report were assembled from the project's supplied artifacts:
 - `runs/dentx_two_stage_validation/metrics.csv`, `per_image.csv`, `predictions.csv`: full-image results and coverage.
 - `runs/dentx_hybrid_validation/metrics.csv`, `predictions.csv`: ensemble results and confidence sweep.
 - `evaluate_dentx.py`, `evaluate_hybrid.py`, `prepare_roi_clean.py`, `prepare_segmentation.py`: implemented experimental logic.
+- Training console log (`Pasted text(9).txt`): local segmentation preparation and full-image YOLO26n training.
+- Evaluation/training console log (`Pasted text(10).txt`): three-model full-image segmentation evaluation and tiled YOLO26n training validation.
+- Latest user-supplied PowerShell output (11 December 2026): five-model segmentation summary, tiled YOLO11n checkpoint verification and final supplied training CSV rows.
+- `evaluate_segmentation.py`: supplied evaluator and revised five-model code in the project conversation.
 
-All seven common-evaluator metric rows were independently reproduced during documentation preparation by reconstructing validation boxes from the original masks with the same deterministic split, loading the saved predictions and executing the evaluator's matching and AP functions. This checks the saved-result arithmetic, not GPU training reproducibility or clinical validity.
+All seven common-evaluator metric rows were independently reproduced during documentation preparation by reconstructing validation boxes from the original masks with the same deterministic split, loading the saved predictions and executing the evaluator's matching and AP functions. This describes the earlier detection documentation verification. The new segmentation results are transcribed from the supplied evaluation logs and terminal output, not independently rerun from weights or predicted masks. Neither check establishes GPU training reproducibility or clinical validity.
 
 The original radiographs, image-level prediction files, logs and trained weights are local research artifacts; do not publish them without reviewing rights and privacy. Approved aggregate metrics may be shared in the repository. No final test-set score or clinically validated diagnosis is claimed.

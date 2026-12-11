@@ -56,3 +56,13 @@ __pycache__/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Local data and environment snapshots (review before sharing)
+/*_backup_*/
+/metrics*.csv
+/ranked_models.csv
+/segmentation_evaluation_*/
+*.dcm
+*.dicom
+# Only the reviewed aggregate summary is intended for the documentation commit.
+!/segmentation_summary.csv

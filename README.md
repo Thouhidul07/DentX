@@ -1,14 +1,14 @@
 # DentX — Explainable Deep Learning for Dental X-rays
 
 > Final Year Design Project (FYDP-2) | Computer Science and Engineering | United International University  
-> **Development status:** Research prototype — detection experiments completed for the current dataset; segmentation is the next phase.  
-> **Documentation snapshot:** 9 December 2026
+> **Development status:** Research prototype — initial detection and segmentation comparisons completed for the current dataset; classification dataset selection is next.  
+> **Documentation snapshot:** 11 December 2026
 
 DentX investigates computer-assisted analysis of dental radiographs. The intended system highlights suspicious findings, reports model confidence, and provides visual evidence for a dentist to review. It is designed as a second-opinion research tool, not an autonomous diagnostic system.
 
-The present implementation focuses on **dental caries detection in panoramic (OPG) X-rays** and individual tooth localization. Segmentation, broader disease classification, explanation generation, and the doctor-in-the-loop interface are planned components, not completed capabilities. Periapical (IOPA) support is a future goal.
+The present implementation focuses on **dental caries detection and instance segmentation in panoramic (OPG) X-rays**, plus individual tooth localization. Five segmentation configurations have been evaluated on the common validation split. Broader disease classification, explanation generation, cross-branch integration, and the doctor-in-the-loop interface remain planned. Periapical (IOPA) support is a future goal.
 
-For the numerical comparisons, evaluation protocols and experiment findings, see **[RESULTS.md](RESULTS.md)**.
+For numerical comparisons and evaluation protocols, see **[RESULTS.md](RESULTS.md)**. See [CHANGELOG.md](CHANGELOG.md) for the current milestone update.
 
 ## Contents
 
@@ -18,7 +18,8 @@ For the numerical comparisons, evaluation protocols and experiment findings, see
 - [Environment and installation](#environment-and-installation)
 - [Repository layout](#repository-layout)
 - [Reproducing the experiments](#reproducing-the-experiments)
-- [Next phase: segmentation](#next-phase-segmentation)
+- [Segmentation experiments](#segmentation-experiments)
+- [Next phase: classification](#next-phase-classification)
 - [Remaining roadmap](#remaining-roadmap)
 - [Limitations and responsible use](#limitations-and-responsible-use)
 - [GitHub and data management](#github-and-data-management)
@@ -37,8 +38,11 @@ For the numerical comparisons, evaluation protocols and experiment findings, see
 | Two-stage detector integration | Complete | 100% validation lesion coverage by predicted ROIs; 27.58% end-to-end AP50 |
 | Hybrid detection | Complete | YOLO11n + YOLOv8n tiled ensemble: 43.95% AP50 |
 | Confidence threshold study | Complete | Tiled YOLO11n at 0.25: 49.18% F1 |
-| Segmentation dataset converter | Script prepared and conversion logic checked | Local preparation and training not yet confirmed |
-| Segmentation training and evaluation | Next | YOLO26n-seg, then YOLO11n-seg |
+| Segmentation dataset conversion | Complete | 70 train / 15 validation X-rays; 551 polygons; original masks retained |
+| Full-image segmentation | Complete | YOLO26n-seg, YOLO11n-seg, YOLOv8n-seg |
+| Tiled segmentation | Complete | YOLO26n-seg and YOLO11n-seg; 1024-pixel tiles, 25% overlap |
+| Common five-model segmentation evaluation | Complete (reported) | YOLO26n tiled: 40.83% mask AP50, 55.05% mean IoU; YOLO11n full: 68.04% mean Dice |
+| Classification dataset selection | Next | Verify disease labels, label granularity and patient separation before training |
 | Classification / explainability / interface | Planned | Not implemented in the current workflow |
 | Independent test evaluation | Pending | Test split reserved for final assessment |
 
@@ -50,6 +54,9 @@ For the numerical comparisons, evaluation protocols and experiment findings, see
 | Higher-recall experimental detector | YOLO11n + YOLOv8n tiled ensemble | Highest AP50 (43.95%) and AP50–95 (21.37%); more false positives |
 | Tooth localization | YOLO26n | Strong validation tooth-localization performance |
 | Tooth-focused caries detector | YOLO26n on clean ROIs | Retained as an experimental comparison |
+| Main caries segmenter | YOLO26n-seg tiled | Highest mask AP50 (40.83%) and mean IoU (55.05%) among five compared configurations |
+| Alternative segmenters | YOLO11n-seg full / YOLO26n-seg full | Highest mean Dice (68.04%) / highest micro Dice (71.72%), respectively |
+| Disease classification | EfficientNet-B0 vs ResNet50 (planned) | Dataset and task definition pending |
 
 Selection is provisional and based on validation data, not independent clinical performance.
 
@@ -62,6 +69,8 @@ flowchart TD
     A["Original panoramic X-ray"] --> B["Full-image YOLO baselines"]
     A --> C["Overlapping tiles"]
     C --> D["YOLO11n / YOLOv8n caries detection"]
+    A --> S["Full-image and tiled instance segmentation"]
+    S --> M["Mask AP and original-resolution pixel evaluation"]
     A --> E["YOLO26n tooth detector"]
     E --> F["Padded tooth ROI extraction"]
     F --> G["YOLO26n ROI caries detector"]
@@ -90,7 +99,7 @@ flowchart TD
     F --> G["Dentist review and verification"]
 ```
 
-The segmentation and classification integration design is not finalized. A model confidence score is not a calibrated probability of disease, and segmentation masks show localization rather than providing a complete explanation of a model's reasoning.
+Detection, segmentation and tooth localization have been evaluated as separate research components. Their final joint integration and the classification design are not finalized. A model confidence score is not a calibrated probability of disease, and segmentation masks show localization rather than providing a complete explanation of a model's reasoning.
 
 ## Dataset and annotation preparation
 
@@ -209,6 +218,9 @@ DentX/
 ├── evaluate_dentx.py
 ├── evaluate_hybrid.py
 ├── prepare_segmentation.py
+├── evaluate_segmentation.py
+├── CHANGELOG.md
+├── segmentation_summary.csv
 ├── annotations/                # Local original annotations
 ├── images/                     # Local original radiographs
 ├── labels/                     # Local original masks
@@ -220,7 +232,7 @@ DentX/
 ├── yolo_dataset_teeth/         # Tooth localization data
 ├── yolo_dataset_roi/           # Original tooth ROI data
 ├── yolo_dataset_roi_clean/     # Filtered tooth ROI data
-├── yolo_dataset_seg/           # Segmentation data (generated next)
+├── yolo_dataset_seg/           # Segmentation data (generated locally)
 ├── runs/                       # Training/evaluation outputs
 └── *_preview/                  # Local visual quality checks
 ```
@@ -241,6 +253,7 @@ DentX/
 | `evaluate_dentx.py` | Run two-stage inference and common full-image evaluation |
 | `evaluate_hybrid.py` | Fuse existing predictions and evaluate three ensembles |
 | `prepare_segmentation.py` | Convert original lesion masks to YOLO segmentation polygons |
+| `evaluate_segmentation.py` | Evaluate three full-image and two tiled segmentation checkpoints; export native metrics and original-resolution pixel overlap |
 
 These scripts should be committed alongside the documentation from the existing local project. No claim is made that every historical script is included in this documentation package.
 
@@ -387,41 +400,95 @@ yolo detect predict model="runs/detection/yolo11n_tiled_1280_e100/weights/best.p
 
 This is a research inference example, not a clinical workflow. The displayed confidence score is not a diagnosis.
 
-## Next phase: segmentation
+## Segmentation experiments
 
-**Current stopping point:** the detection, two-stage and hybrid experiments have been evaluated. `prepare_segmentation.py` is available, but local execution and segmentation training have not yet been confirmed.
+**Completed:** local dataset conversion, three full-image models, two tiled models and a common five-model validation comparison. Do not regenerate the dataset or overwrite existing checkpoints when continuing from this snapshot.
 
-Object detection predicts rectangular boxes. Instance segmentation predicts the outline/mask of individual regions. The existing binary masks make it possible to start segmentation experiments without creating new manual annotations.
+Object detection predicts rectangular boxes; instance segmentation predicts masks for individual lesion regions. The original binary masks provide the supervision for the current single-class caries segmentation task.
 
-### Prepare segmentation labels
+### 11. Prepare and verify segmentation labels
+
+Run only if the generated dataset does not already exist:
 
 ```powershell
 python prepare_segmentation.py
-explorer ".\yolo_dataset_seg\previews"
+explorer ".\\yolo_dataset_seg\\previews"
 ```
 
-The converter uses the original masks, external contours and normalized polygon vertices:
+The converter uses connected foreground regions, external contours and normalized polygon vertices:
 
 ```text
 class_id x1 y1 x2 y2 x3 y3 ...
 ```
 
-It keeps the 70 training and 15 validation images in their original splits and does not process test images. The original binary masks are copied separately for future pixel-level evaluation.
+It preserves the 70 training and 15 validation images and does not process the reserved test images. Local preparation was confirmed: 449 training polygons, 102 validation polygons, eight training and one validation rectangular fallback for degenerate contours, and two training mask holes not encoded. `conversion_report.csv` records these approximations. The original masks are retained under `masks/train` and `masks/val` for pixel-level evaluation.
 
-A conversion check on the source archive yielded 449 training polygons and 102 validation polygons. Nine degenerate contours require rectangular fallbacks; two internal holes are not encoded by the chosen simple polygon representation. `conversion_report.csv` records these approximations.
+The generated directory contains `images/{train,val}`, `labels/{train,val}`, `masks/{train,val}`, `previews`, `data.yaml` and `conversion_report.csv`. An existing output directory raises `FileExistsError` deliberately to prevent accidental overwrites.
 
-### Train YOLO26n-seg (planned)
+### 12. Train the full-image and tiled segmentation models
 
-After inspecting the generated overlays, run:
+The five experiments used the following requested common settings (the full training logs for YOLO11n and YOLOv8n full-image models are not available in this documentation snapshot). `mask_ratio=2` preserves more mask detail than a larger downsampling ratio; `overlap_mask=False` keeps separate instance targets.
 
 ```powershell
 $segProject = Join-Path (Get-Location).Path "runs/segmentation"
-yolo segment train model=yolo26n-seg.pt data="yolo_dataset_seg/data.yaml" epochs=100 imgsz=1280 batch=4 device=0 workers=0 seed=42 deterministic=True optimizer=AdamW lr0=0.001 patience=30 mosaic=0 scale=0.1 translate=0.05 hsv_h=0 hsv_s=0 hsv_v=0.1 mask_ratio=2 overlap_mask=False "project=$segProject" name=yolo26n_seg_1280_e100
+$segCommon = @("epochs=100", "imgsz=1280", "batch=4", "device=0", "workers=0", "seed=42", "deterministic=True", "optimizer=AdamW", "lr0=0.001", "patience=30", "mosaic=0", "scale=0.1", "translate=0.05", "hsv_h=0", "hsv_s=0", "hsv_v=0.1", "mask_ratio=2", "overlap_mask=False", "project=$segProject")
+yolo segment train model=yolo26n-seg.pt data="yolo_dataset_seg/data.yaml" @segCommon name=yolo26n_seg_1280_e100
+yolo segment train model=yolo11n-seg.pt data="yolo_dataset_seg/data.yaml" @segCommon name=yolo11n_seg_1280_e100
+yolo segment train model=yolov8n-seg.pt data="yolo_dataset_seg/data.yaml" @segCommon name=yolov8n_seg_1280_e100
+yolo segment train model=yolo26n-seg.pt data="yolo_dataset_seg/data.yaml" @segCommon tile=1024 tile_overlap=0.25 name=yolo26n_seg_tiled_1280_e100
+yolo segment train model=yolo11n-seg.pt data="yolo_dataset_seg/data.yaml" @segCommon tile=1024 tile_overlap=0.25 name=yolo11n_seg_tiled_1280_e100
 ```
 
-The mask downsampling ratio is set to 2 to retain more small-region detail in training targets. If GPU memory is insufficient, reduce batch size to 2 and record the change. Compare YOLO11n-seg under the same settings afterward.
+These commands are for reproduction, not the next action on the already-trained project. The installed Ultralytics 8.4.223 build accepted native segmentation tiling. The YOLO26n tiled training log reports 560 training tiles and 120 validation tiles from 70/15 original X-rays, with final validation reported over 15 original images and 102 lesion instances. Tiled training has more optimization steps per epoch, so this is not an equal-compute comparison.
 
-Planned evaluation: box and mask mAP50/mAP50–95, Dice and pixel IoU against original binary masks at the original image resolution. Define the aggregation method and empty-mask treatment before comparing results.
+### 13. Common segmentation evaluation
+
+The updated `evaluate_segmentation.py` evaluates the five `best.pt` checkpoints under `runs/segmentation/`:
+
+| Configuration | Run directory |
+|---|---|
+| YOLO26n-seg | `yolo26n_seg_1280_e100` |
+| YOLO11n-seg | `yolo11n_seg_1280_e100` |
+| YOLOv8n-seg | `yolov8n_seg_1280_e100` |
+| YOLO26n-seg tiled | `yolo26n_seg_tiled_1280_e100` |
+| YOLO11n-seg tiled | `yolo11n_seg_tiled_1280_e100` |
+
+```powershell
+python evaluate_segmentation.py
+$latest = Get-ChildItem ".\\runs" -Directory -Filter "segmentation_evaluation_*" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+Import-Csv "$($latest.FullName)\\metrics.csv" | Format-List
+```
+
+The evaluator uses native box/mask validation on the converted polygons, explicitly enables tiling for the two tiled models, and disables it for the three full-image models. For original-resolution binary pixel evaluation, it predicts at confidence 0.25 with `retina_masks=True`, unions the instance masks, verifies their dimensions and compares the union with the original binary mask. It computes per-image means (macro), pooled counts (micro), Dice, IoU, pixel precision and pixel recall. Empty union Dice/IoU is defined as 1; undefined pixel precision/recall is set to 0. Native AP and pixel metrics are different evaluation protocols.
+
+Outputs under `runs/segmentation_evaluation_<timestamp>/` include `metrics.csv`, `per_image.csv`, `ranked_models.csv`, native validation plots and per-model masks/previews. Green pixels are overlap, red pixels are false positives and yellow pixels are missed annotations. The updated evaluator checks that tiled inference returns one merged result at the original mask resolution; a size mismatch is an error, not a reason to silently resize.
+
+### Results and provisional decision
+
+| Model | Mask AP50 | Mean Dice | Mean IoU | Micro Dice |
+|---|---:|---:|---:|---:|
+| YOLO26n-seg | 30.54% | 67.34% | 54.06% | 71.72% |
+| YOLO11n-seg | 32.47% | 68.04% | 54.46% | 69.72% |
+| YOLOv8n-seg | 29.63% | 65.37% | 50.93% | 67.14% |
+| YOLO26n-seg tiled | **40.83%** | 66.97% | **55.05%** | 67.74% |
+| YOLO11n-seg tiled | 39.01% | 61.36% | 47.65% | 62.42% |
+
+Tiling increases mask AP50 for both architectures but reduces mean Dice and pooled Dice. YOLO26n tiled is the provisional main segmenter because instance localization and mean IoU are priorities; YOLO11n full and YOLO26n full remain useful alternatives. The selected tiled segmenter is not the winner on every metric. See [RESULTS.md](RESULTS.md) for the complete available breakdown and [segmentation_summary.csv](segmentation_summary.csv) for aggregate values in fraction units. The latest terminal output did not expose all tiled native metrics (including mask AP50–95); archive the actual full CSV privately and fill these gaps before final reporting.
+
+## Next phase: classification
+
+**Current stopping point:** the five segmentation configurations have been evaluated and a provisional model selected. Begin classification dataset selection rather than another YOLO training run.
+
+The current 100-image dataset has one annotated disease class (caries); it cannot establish a multi-disease or severity classifier by itself. OPG V4, the Children's dental X-ray dataset and DENTEX are prior candidates to inspect, not confirmed choices. Before selecting any dataset:
+
+1. Verify provenance, rights, annotation completeness, class definitions and label quality.
+2. Identify the prediction unit (whole image, tooth or lesion) and whether labels are mutually exclusive or multi-label. For tooth-level integration, use appropriately labeled tooth crops, not arbitrary image-level diagnoses assigned to every crop.
+3. Split by patient where identifiers permit, check duplicates and cross-dataset overlap, and keep an independent test set separate. Establish class counts and imbalance.
+4. Train a transfer-learning baseline with EfficientNet-B0 and compare ResNet50 on the same data and appropriate settings. ImageNet initialization and 224-pixel input are proposed starting points, not recorded results.
+5. Evaluate class-wise precision/recall/F1, macro-F1, confusion matrices and suitable AUC metrics. Choose the loss and threshold policy according to the actual task and validation data. Do not infer severity from lesion size alone.
+6. Validate how classification is associated with detected teeth and lesions, including missed detections, disagreements and unsupported classes, before claiming an integrated system.
+
+No classification training or results are confirmed in the current FYDP-2 workflow.
 
 ## Remaining roadmap
 
@@ -432,9 +499,12 @@ Planned evaluation: box and mask mAP50/mAP50–95, Dice and pixel IoU against or
 - [x] ROI extraction, cleaning and second-stage training
 - [x] Full-image two-stage integration and validation
 - [x] Hybrid fusion and confidence threshold analysis
-- [ ] Confirm local segmentation dataset preparation
-- [ ] Train and compare YOLO26n-seg and YOLO11n-seg
-- [ ] Evaluate segmentation against original masks
+- [x] Prepare and verify local segmentation dataset
+- [x] Train three full-image and two tiled segmentation configurations
+- [x] Evaluate all five against converted polygons and original masks
+- [x] Provisional segmentation model selection
+- [ ] Archive complete latest native metrics and verify run configurations
+- [ ] Inspect candidate classification datasets and choose task definition
 - [ ] Expand data and verify patient-level splits and annotations
 - [ ] Prepare appropriate disease/severity labels for classification
 - [ ] Train EfficientNet and compare ResNet50 (DenseNet121 + CBAM is an earlier project candidate)
@@ -453,8 +523,10 @@ The current dataset has a single caries class; it does not establish a multiclas
 - The main detector misses 57 of 102 annotated validation lesions at the selected operating point; the higher-recall ensemble also produces substantially more false positives.
 - Caries bounding boxes are mask-derived and may differ from the original supplied lesion annotations.
 - ROI crops overlap and are not independent examples. Crop-level metrics cannot be compared directly with full-image lesion metrics.
+- Segmentation conversion approximates nine tiny regions and omits two holes; pooled Dice is influenced by larger lesions, and AP and Dice need not rank models identically.
+- Native tiled training increases computation; the full-image and tiled experiment timings are not standardized end-to-end deployment benchmarks.
 - Model scores are uncalibrated; neither confidence nor mAP constitutes clinical diagnostic accuracy.
-- The use of tiling, CLAHE, ROIs or ensemble NMS is not in itself a claim of research novelty. Establish the contribution with literature review, controlled ablations and independent validation.
+- The use of tiling, CLAHE, ROIs, segmentation or ensemble NMS is not in itself a claim of research novelty. Establish the contribution with literature review, controlled ablations and independent validation.
 
 **Research use only.** DentX is not clinically validated and must not replace professional dental examination or diagnosis.
 
